@@ -251,13 +251,14 @@ document.addEventListener("keydown", event => {
 
 document.getElementById("themeToggle").addEventListener("click", () => {
   const isDark = document.body.classList.toggle("dark-mode");
-  localStorage.setItem("tn_staff_theme", isDark ? "dark" : "light");
+  localStorage.setItem("tn_theme", isDark ? "dark" : "light");
   updateThemeButton(isDark);
 });
 
 function applySavedTheme() {
-  const isDark = localStorage.getItem("tn_staff_theme") === "dark";
+  const isDark = localStorage.getItem("tn_theme") === "dark" || localStorage.getItem("tn_staff_theme") === "dark";
   document.body.classList.toggle("dark-mode", isDark);
+  if (isDark) localStorage.setItem("tn_theme", "dark");
   updateThemeButton(isDark);
 }
 

@@ -2,3 +2,9 @@
 @media(max-width:650px){.panel-main{padding:25px 15px}.panel-welcome{align-items:flex-start;flex-direction:column}.panel-welcome h1{font-size:29px}.admin-grid{grid-template-columns:1fr}.panel-card{padding:18px}.admin-row,.order-row{align-items:flex-start}}
 
 .panel-form textarea{font:inherit;border:1px solid #e1e5e4;border-radius:6px;padding:11px;resize:vertical}.check-label{display:flex!important;align-items:center;gap:8px}.check-label input{width:auto}.panel-form input[type=file]{font-size:12px}
+
+body.dark-mode .panel-card,body.dark-mode .admin-row,body.dark-mode .order-row{border-color:var(--line);background:#151f2c;color:var(--ink)}
+body.dark-mode .panel-card h2,body.dark-mode .admin-row strong,body.dark-mode .order-row strong{color:var(--ink)}
+body.dark-mode .panel-form input,body.dark-mode .panel-form select,body.dark-mode .panel-form textarea{border-color:var(--line);background:#101925;color:var(--ink)}
+body.dark-mode .admin-row small,body.dark-mode .order-row small,body.dark-mode .empty-list{color:var(--muted)}
+body.dark-mode .delete-button{border-color:#71413d;background:#2b1d20;color:#ffaaa0}

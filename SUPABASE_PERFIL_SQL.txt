@@ -1,8 +1,9 @@
 CAMBIOS PARA SUPABASE - PERFIL DEL PANEL DE TRABAJO
 
-Ejecuta este script una sola vez en Supabase: SQL Editor > New query > Run.
-El panel necesita las columnas/función y el bucket de abajo para guardar nombre
-y foto de perfil. El cambio de contraseña usa Supabase Auth y no requiere SQL.
+Ejecuta este script en Supabase: SQL Editor > New query > Run.
+Si corriste una version anterior, ejecutalo de nuevo para instalar la funcion
+ensure_my_profile; las instrucciones de este archivo se pueden volver a ejecutar.
+El cambio de contraseña usa Supabase Auth y no requiere SQL.
 
 -- Añade el enlace de foto sin borrar ni modificar datos existentes.
 ALTER TABLE public.profiles
@@ -42,6 +43,35 @@ $$;
 REVOKE ALL ON FUNCTION public.update_my_profile(text, text) FROM PUBLIC;
 REVOKE ALL ON FUNCTION public.update_my_profile(text, text) FROM anon;
 GRANT EXECUTE ON FUNCTION public.update_my_profile(text, text) TO authenticated;
+
+-- Crea un perfil minimo para cuentas Auth antiguas que no tengan fila en
+-- profiles. El rol siempre empieza como customer y nunca lo elige el usuario.
+CREATE OR REPLACE FUNCTION public.ensure_my_profile()
+RETURNS void
+LANGUAGE plpgsql
+SECURITY DEFINER
+SET search_path = public, auth, pg_temp
+AS $$
+BEGIN
+  IF auth.uid() IS NULL THEN
+    RAISE EXCEPTION 'Debes iniciar sesion para crear tu perfil.';
+  END IF;
+
+  INSERT INTO public.profiles (id, full_name, role, created_at, updated_at)
+  VALUES (
+    auth.uid(),
+    NULLIF(BTRIM(auth.jwt() -> 'user_metadata' ->> 'full_name'), ''),
+    'customer',
+    now(),
+    now()
+  )
+  ON CONFLICT (id) DO NOTHING;
+END;
+$$;
+
+REVOKE ALL ON FUNCTION public.ensure_my_profile() FROM PUBLIC;
+REVOKE ALL ON FUNCTION public.ensure_my_profile() FROM anon;
+GRANT EXECUTE ON FUNCTION public.ensure_my_profile() TO authenticated;
 
 -- Bucket público para poder mostrar la imagen en el sitio.
 -- Cada usuario solo puede cargar, reemplazar o borrar archivos dentro
