@@ -108,3 +108,15 @@ body.dark-mode .site-avatar-upload:hover,body.dark-mode .site-avatar-upload:focu
 body.dark-mode .site-avatar-preview{border-color:#315451;background:#203d3b;color:#74d4c9}
 @media(max-width:650px){.site-profile-trigger{max-width:135px;gap:6px;padding-right:8px}.site-profile-trigger-name{max-width:72px}.site-profile-chevron{display:none}.site-account-menu{right:-2px}.site-settings-card{padding:25px 21px}}
 @media(prefers-reduced-motion:reduce){.site-profile-wrap,.site-profile-wrap *,.site-settings-backdrop,.site-settings-backdrop *{animation-duration:.01ms!important;transition-duration:.01ms!important}}
+
+.reserve-button{margin-top:9px;border:1px solid #087e79;background:#f1f8f6;color:#087e79}
+.reserve-button:hover{background:#e5f3f0}
+.reservation-confirmation{max-height:calc(100vh - 36px);overflow-y:auto}
+.reservation-qr{display:grid;min-height:220px;place-items:center;margin:14px auto;padding:10px;border:1px solid var(--line);border-radius:8px;background:#fff}
+.reservation-qr canvas,.reservation-qr img{display:block;max-width:100%;height:auto}
+.reservation-code,.reservation-expiry{margin:8px 0;color:var(--muted);font-size:12px;overflow-wrap:anywhere}
+.reservation-items-summary{padding:10px 0;border-top:1px solid var(--line);border-bottom:1px solid var(--line);margin:12px 0}
+.reservation-items-summary p{margin:5px 0;font-size:13px}
+body.dark-mode .reserve-button{border-color:#57bdb3;background:#152831;color:#83d6cc}
+body.dark-mode .reserve-button:hover{background:#1b383b}
+body.dark-mode .reservation-qr{border-color:#fff;background:#fff}

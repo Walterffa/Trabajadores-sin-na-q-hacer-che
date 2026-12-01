@@ -28,7 +28,7 @@ grid.addEventListener("click",e=>{const b=e.target.closest("[data-add]");if(!b)r
 document.getElementById("cartItems").addEventListener("click",e=>{const b=e.target.closest("[data-qty]");if(!b)return;const x=cart.find(i=>i.id===Number(b.dataset.qty));if(x)x.qty+=Number(b.dataset.delta);cart=cart.filter(i=>i.qty>0);renderCart()});
 let searchTimer;search.addEventListener("input",()=>{clearTimeout(searchTimer);searchTimer=setTimeout(()=>loadProducts().catch(showError),350)});filter.addEventListener("change",()=>loadProducts().catch(showError));
 document.querySelectorAll("[data-category]").forEach(b=>b.addEventListener("click",()=>{filter.value=b.dataset.category;loadProducts().catch(showError)}));
-const drawer=document.getElementById("cartDrawer"),back=document.getElementById("drawerBackdrop"),modal=document.getElementById("checkoutModal");
+const drawer=document.getElementById("cartDrawer"),back=document.getElementById("drawerBackdrop"),modal=document.getElementById("checkoutModal"),reservationModal=document.getElementById("reservationSuccessModal");
 function closeCart(){drawer.classList.remove("open");back.classList.add("hidden")}
 document.getElementById("openCart").onclick=()=>{drawer.classList.add("open");back.classList.remove("hidden")};document.getElementById("closeCart").onclick=closeCart;back.onclick=closeCart;
 document.getElementById("checkoutButton").onclick=async()=>{
@@ -38,6 +38,55 @@ document.getElementById("checkoutButton").onclick=async()=>{
  modal.classList.remove("hidden");
 };
 document.getElementById("closeCheckout").onclick=()=>modal.classList.add("hidden");
+document.getElementById("closeReservation").onclick=()=>reservationModal.classList.add("hidden");
+document.getElementById("reserveCartButton").addEventListener("click",async event=>{
+ const button=event.currentTarget,notice=document.getElementById("cartReservationMessage");
+ if(!cart.length){notice.textContent="Agregá al menos un producto.";return}
+ button.disabled=true;notice.textContent="Creando tu reserva...";
+ try{
+  const {data:{session},error:sessionError}=await db.auth.getSession();if(sessionError)throw sessionError;
+  if(!session){location.href="login.html?next=reservation";return}
+  const profile=await getMyProfile(session.user.id);
+  if(profile.role!=="customer")throw new Error("Las reservas para recoger están disponibles para cuentas de cliente.");
+  const selectedItems=cart.map(item=>({product_id:item.id,quantity:item.qty}));
+  const {data:reservation,error}=await db.rpc("create_reservation",{p_items:selectedItems});if(error)throw error;
+  if(!reservation?.reservation_code)throw new Error("Supabase no devolvió el código QR de la reserva.");
+  cart=[];renderCart();notice.textContent="";closeCart();
+  const qrReady=showReservationConfirmation(reservation);
+  try{
+   const {data:notification,error:notificationError}=await db.functions.invoke("send-reservation-notification",{body:{reservation_code:reservation.reservation_code}});
+   if(notificationError)throw notificationError;
+   if(!notification?.sent)document.getElementById("reservationNotice").textContent="La reserva se creó. El personal la verá en el panel cuando esté conectado; todavía no hay suscripciones push activas.";
+   else if(qrReady)document.getElementById("reservationNotice").textContent="Reserva guardada y aviso enviado al personal suscrito.";
+  }catch(notificationError){
+   console.error("La reserva se creó, pero no se pudo enviar la notificación push.",notificationError);
+   document.getElementById("reservationNotice").textContent="La reserva se creó correctamente, pero no se pudo enviar la notificación de fondo. El equipo aún puede verla en el panel.";
+  }
+ }catch(error){notice.textContent=error.message||"No se pudo crear la reserva."}
+ finally{button.disabled=false}
+});
+function showReservationConfirmation(reservation){
+ const qr=document.getElementById("reservationQr"),items=document.getElementById("reservationItemsSummary");
+ let qrReady=true;
+ qr.replaceChildren();items.replaceChildren();
+ document.getElementById("reservationNotice").textContent="";
+ document.getElementById("reservationCodeText").textContent=`Código de reserva: ${reservation.reservation_code}`;
+ document.getElementById("reservationExpiry").textContent=`Válida hasta: ${new Date(reservation.expires_at).toLocaleString("es-NI")}`;
+ (reservation.items||[]).forEach(item=>{
+  const line=document.createElement("p");line.textContent=`${item.quantity} × ${item.name} · ${money(item.subtotal)}`;items.appendChild(line);
+ });
+ try{
+  if(typeof QRCode!=="function")throw new Error("No se cargó el generador QR.");
+  new QRCode(qr,{text:`TNRES:${reservation.reservation_code}`,width:210,height:210,colorDark:"#101a27",colorLight:"#ffffff",correctLevel:QRCode.CorrectLevel.H});
+ }catch(error){
+  console.error("No se pudo dibujar el QR de la reserva.",error);
+  qr.textContent=`Código para mostrar al personal: ${reservation.reservation_code}`;
+  document.getElementById("reservationNotice").textContent="La reserva se guardó, pero no se pudo dibujar el QR. Conservá el código y revisá la reserva desde Mi cuenta.";
+  qrReady=false;
+ }
+ reservationModal.classList.remove("hidden");
+ return qrReady;
+}
 document.getElementById("checkoutForm").addEventListener("submit",async e=>{
  e.preventDefault();const btn=e.submitter;btn.disabled=true;
  try{
@@ -57,4 +106,5 @@ function showError(err){console.error(err);document.getElementById("catalogMessa
  const initialQuery=params.get("q");
  if(initialQuery){search.value=initialQuery;document.getElementById("catalogo").scrollIntoView({behavior:"smooth"});}
  await loadCategories();await loadProducts();renderCart();
+ if((params.get("resumeReservation")==="1"||params.get("resumeCheckout")==="1")&&cart.length){drawer.classList.add("open");back.classList.remove("hidden");if(params.get("resumeCheckout")==="1")modal.classList.remove("hidden");else document.getElementById("catalogMessage").textContent="Ya iniciaste sesión. Confirmá tu reserva desde el carrito."}
 }catch(e){showError(e)}})();

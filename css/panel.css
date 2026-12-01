@@ -8,3 +8,13 @@ body.dark-mode .panel-card h2,body.dark-mode .admin-row strong,body.dark-mode .o
 body.dark-mode .panel-form input,body.dark-mode .panel-form select,body.dark-mode .panel-form textarea{border-color:var(--line);background:#101925;color:var(--ink)}
 body.dark-mode .admin-row small,body.dark-mode .order-row small,body.dark-mode .empty-list{color:var(--muted)}
 body.dark-mode .delete-button{border-color:#71413d;background:#2b1d20;color:#ffaaa0}
+
+.reservation-list{display:grid;gap:10px}
+.reservation-row{display:flex;align-items:center;justify-content:space-between;gap:16px;padding:15px;border:1px solid #e5e9e8;border-radius:8px;background:#fff;color:var(--ink)}
+.reservation-row strong{display:block}
+.reservation-row small{display:block;margin-top:5px;color:var(--muted);font-size:12px}
+.reservation-row p{margin:9px 0 0;color:var(--muted);font-size:12px;line-height:1.55}
+.reservation-qr{display:grid;min-width:150px;min-height:150px;place-items:center;padding:8px;border:1px solid var(--line);border-radius:8px;background:#fff;color:var(--ink);font-size:11px;text-align:center;overflow-wrap:anywhere}
+.reservation-qr img,.reservation-qr canvas{max-width:100%;height:auto}
+body.dark-mode .reservation-row{border-color:var(--line);background:#151f2c;color:var(--ink)}
+@media(max-width:650px){.reservation-row{align-items:flex-start;flex-direction:column}.reservation-qr{align-self:center}}

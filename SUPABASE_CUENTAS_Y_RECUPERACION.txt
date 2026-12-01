@@ -1,0 +1,43 @@
+CONFIGURAR ALTA DE ADMINISTRADORES Y RECUPERACION DE CONTRASENA
+
+1. Publica la funcion protegida create-admin-user desde la carpeta del proyecto:
+
+   supabase login
+   supabase link --project-ref vzdquuzmjaahurkswiig
+   supabase functions deploy create-admin-user
+
+   El archivo de la funcion esta en:
+   supabase/functions/create-admin-user/index.ts
+
+   La funcion verifica el token y confirma en profiles que quien la llama tiene
+   role = 'admin'. El rol nuevo se asigna unicamente desde el servidor.
+   No pongas la clave service_role en archivos JavaScript, HTML ni en el sitio.
+   El entorno de Supabase suele proporcionar SUPABASE_URL,
+   SUPABASE_ANON_KEY y SUPABASE_SERVICE_ROLE_KEY a las Edge Functions.
+   Si la funcion informa que falta configuracion, configura esas variables como
+   secretos de la Edge Function en Supabase Dashboard; nunca las compartas.
+
+2. En Supabase Dashboard > Authentication > URL Configuration, agrega a
+   Redirect URLs la direccion completa de login.html para cada entorno usado.
+   Ejemplos locales con Live Server:
+
+   http://localhost:5500/login.html
+   http://127.0.0.1:5500/login.html
+
+   Agrega tambien la direccion de produccion, por ejemplo:
+   https://tu-dominio.com/login.html
+
+   Usa en el sitio la URL exacta donde publicaste login.html. El enlace
+   "¿Olvidaste tu contraseña?" envia el correo y la misma pagina permite guardar
+   la nueva contraseña al abrir el enlace. Funciona con cuentas de clientes,
+   trabajadores y administradores.
+
+3. La creacion de administradores requiere nombre, correo y contraseña inicial.
+   El correo es necesario porque Supabase Auth inicia sesion por correo y
+   contraseña. La opcion solo aparece en el menu de un perfil con role = 'admin';
+   la Edge Function tambien verifica el rol, asi que ocultar el boton no es la
+   unica proteccion.
+
+4. Ejecuta SUPABASE_REPORTES_SQL.txt en SQL Editor para configurar los reportes.
+   No es necesario agregar una tabla de compras. Si una version anterior ya
+   creo tablas de compras a proveedores, este cambio no las elimina ni modifica.

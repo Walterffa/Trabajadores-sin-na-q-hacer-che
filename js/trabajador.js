@@ -1,7 +1,12 @@
 let categories = [];
-let purchaseProducts = [];
 let currentUser = null;
 let currentProfile = null;
+let latestSalesReport = null;
+let currentReportPeriod = "week";
+let pendingExportFormat = null;
+let reservationScanner = null;
+let reservationScanBusy = false;
+let knownPendingReservationIds = null;
 
 const productList = document.getElementById("adminProducts");
 const promoList = document.getElementById("adminPromos");
@@ -30,9 +35,14 @@ const profileTrigger = document.getElementById("profileTrigger");
   applySavedTheme();
   await loadCategories();
   await renderLists();
-  await loadPurchaseProducts();
-  addPurchaseLine();
   await loadWeeklyReport().catch(showReportError);
+  await refreshReservations().catch(showReservationError);
+  await updatePushButtonState().catch(error => {
+    console.error("No se pudo revisar la suscripción de notificaciones.", error);
+    document.getElementById("reservationStaffMessage").textContent =
+      `No se pudo revisar el estado de las notificaciones: ${error.message || "error inesperado"}.`;
+  });
+  window.setInterval(() => refreshReservations().catch(showReservationError), 30000);
 })().catch(error => {
   console.error(error);
   document.getElementById("staffGreeting").textContent =
@@ -54,6 +64,7 @@ function renderProfile() {
   document.getElementById("menuProfileName").textContent = name;
   document.getElementById("menuProfileEmail").textContent = currentUser.email || "";
   document.getElementById("accountName").value = currentProfile.full_name || "";
+  document.getElementById("createAdminMenuItem").hidden = currentProfile.role !== "admin";
   avatarFallback.textContent = initial;
 
   if (currentProfile.avatar_url) {
@@ -365,6 +376,52 @@ document.getElementById("passwordForm").addEventListener("submit", async event =
   }
 });
 
+document.getElementById("adminUserForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  const form = event.currentTarget;
+  const button = event.submitter;
+  const message = document.getElementById("adminUserMessage");
+  const formData = new FormData(form);
+  const password = formData.get("password");
+  button.disabled = true;
+  message.textContent = "Creando cuenta...";
+
+  try {
+    if (currentProfile.role !== "admin") {
+      throw new Error("Solo un administrador puede crear otra cuenta de administrador.");
+    }
+    if (password !== formData.get("password_confirmation")) {
+      throw new Error("Las contraseñas no coinciden.");
+    }
+
+    const { data, error } = await db.functions.invoke("create-admin-user", {
+      body: {
+        full_name: formData.get("full_name").trim(),
+        email: formData.get("email").trim(),
+        password
+      }
+    });
+    if (error) {
+      let errorMessage = error.message;
+      if (error.context && typeof error.context.json === "function") {
+        const details = await error.context.json().catch(() => null);
+        if (details?.error) errorMessage = details.error;
+      }
+      throw new Error(errorMessage || "No se pudo crear la cuenta.");
+    }
+    if (!data?.email) {
+      throw new Error("La función no confirmó la creación de la cuenta.");
+    }
+
+    form.reset();
+    message.textContent = `Cuenta de administrador creada para ${data.email}.`;
+  } catch (error) {
+    message.textContent = error.message || "No se pudo crear la cuenta.";
+  } finally {
+    button.disabled = false;
+  }
+});
+
 document.getElementById("staffMenuToggle").addEventListener("click", event => {
   const nav = document.getElementById("staffNav");
   const isOpen = nav.classList.toggle("show");
@@ -380,126 +437,79 @@ document.getElementById("logoutButton").addEventListener("click", async () => {
   location.href = "index.html";
 });
 
-async function loadPurchaseProducts() {
-  const { data, error } = await db.from("products")
-    .select("id,name")
-    .eq("is_active", true)
-    .order("name");
-  if (error) throw error;
-  purchaseProducts = data || [];
-}
-
-function addPurchaseLine() {
-  const container = document.getElementById("purchaseLines");
-  const row = document.createElement("div");
-  row.className = "purchase-line";
-
-  const options = purchaseProducts.map(product =>
-    `<option value="${product.id}">${escapeHTML(product.name)}</option>`
-  ).join("");
-  row.innerHTML = `<label>Producto<select data-purchase-product required>${options || '<option value="">No hay productos activos</option>'}</select></label><label>Cantidad<input data-purchase-quantity type="number" min="1" step="1" value="1" required></label><label>Costo unitario<input data-purchase-cost type="number" min="0" step="0.01" value="0" required></label><button class="remove-purchase-line" type="button" aria-label="Quitar producto" title="Quitar producto">×</button>`;
-  container.appendChild(row);
-  updatePurchaseEstimate();
-}
-
-document.getElementById("addPurchaseLine").addEventListener("click", () => {
-  addPurchaseLine();
-});
-
-document.getElementById("purchaseLines").addEventListener("click", event => {
-  const removeButton = event.target.closest(".remove-purchase-line");
-  if (!removeButton) return;
-  const rows = document.querySelectorAll(".purchase-line");
-  if (rows.length === 1) {
-    rows[0].querySelector("[data-purchase-quantity]").value = "1";
-    rows[0].querySelector("[data-purchase-cost]").value = "0";
-    updatePurchaseEstimate();
-    return;
-  }
-  removeButton.closest(".purchase-line").remove();
-  updatePurchaseEstimate();
-});
-
-document.getElementById("purchaseLines").addEventListener("input", updatePurchaseEstimate);
-document.getElementById("purchaseLines").addEventListener("change", updatePurchaseEstimate);
-
-function updatePurchaseEstimate() {
-  const rows = document.querySelectorAll(".purchase-line");
-  const total = [...rows].reduce((sum, row) => {
-    const quantity = Number(row.querySelector("[data-purchase-quantity]").value || 0);
-    const cost = Number(row.querySelector("[data-purchase-cost]").value || 0);
-    return sum + quantity * cost;
-  }, 0);
-  document.getElementById("purchaseEstimate").textContent = money(total);
-}
-
-document.getElementById("supplierPurchaseForm").addEventListener("submit", async event => {
-  event.preventDefault();
-  const button = event.submitter;
-  const message = document.getElementById("purchaseMessage");
-  button.disabled = true;
-  let purchaseId;
-
-  try {
-    if (!purchaseProducts.length) {
-      throw new Error("No hay productos activos para agregar a la compra.");
-    }
-    const formData = new FormData(event.target);
-    const items = [...document.querySelectorAll(".purchase-line")].map(row => ({
-      product_id: Number(row.querySelector("[data-purchase-product]").value),
-      quantity: Number(row.querySelector("[data-purchase-quantity]").value),
-      unit_cost: Number(row.querySelector("[data-purchase-cost]").value)
-    }));
-    if (!items.length || items.some(item =>
-      !Number.isInteger(item.product_id) || !Number.isInteger(item.quantity) ||
-      item.quantity < 1 || !Number.isFinite(item.unit_cost) || item.unit_cost < 0
-    )) {
-      throw new Error("Revisá los productos, cantidades y costos de la compra.");
-    }
-
-    const { data, error } = await db.rpc("register_supplier_purchase", {
-      p_supplier_name: formData.get("supplier_name").trim(),
-      p_invoice_number: formData.get("invoice_number").trim() || null,
-      p_notes: formData.get("notes").trim() || null,
-      p_items: items
-    });
-    if (error) throw error;
-
-    purchaseId = data;
-    event.target.reset();
-    document.getElementById("purchaseLines").replaceChildren();
-    addPurchaseLine();
-    message.textContent = `Compra #${purchaseId} guardada. Las existencias de los productos fueron actualizadas.`;
-  } catch (error) {
-    message.textContent = error.message || "No se pudo registrar la compra.";
-    return;
-  } finally {
-    button.disabled = false;
-  }
-
-  try {
-    await Promise.all([renderLists(), loadPurchaseProducts()]);
-  } catch (error) {
-    message.textContent = `La compra #${purchaseId} se guardó, pero no se pudieron actualizar los listados: ${error.message}`;
-  }
-  try {
-    await loadWeeklyReport();
-  } catch (error) {
-    showReportError(error);
-    message.textContent = `La compra #${purchaseId} se guardó, pero el reporte no se pudo actualizar: ${error.message}`;
-  }
-});
-
 document.getElementById("refreshReports").addEventListener("click", async event => {
   const button = event.currentTarget;
   button.disabled = true;
   try {
-    await loadWeeklyReport();
+    if (currentReportPeriod === "week") {
+      await loadWeeklyReport();
+    } else {
+      await loadSalesReport(currentReportPeriod);
+    }
   } catch (error) {
     showReportError(error);
   } finally {
     button.disabled = false;
   }
+});
+
+document.getElementById("exportReportExcel").addEventListener("click", () => {
+  openReportPeriodModal("excel");
+});
+
+document.getElementById("exportReportWord").addEventListener("click", () => {
+  openReportPeriodModal("word");
+});
+
+document.getElementById("exportReportPdf").addEventListener("click", () => {
+  openReportPeriodModal("pdf");
+});
+
+function openReportPeriodModal(format) {
+  if (!latestSalesReport) {
+    showExportError(new Error("Primero cargá los reportes."));
+    return;
+  }
+  pendingExportFormat = format;
+  document.getElementById("reportPeriodMessage").textContent = "";
+  document.getElementById("reportPeriodModal").classList.remove("hidden");
+  document.querySelector('[data-report-period="day"]').focus();
+}
+
+document.querySelectorAll("[data-report-period]").forEach(button => {
+  button.addEventListener("click", async () => {
+    const format = pendingExportFormat;
+    const period = button.dataset.reportPeriod;
+    const modal = document.getElementById("reportPeriodModal");
+    const periodMessage = document.getElementById("reportPeriodMessage");
+    if (!format) return;
+
+    document.querySelectorAll("[data-report-period]").forEach(option => {
+      option.disabled = true;
+    });
+    periodMessage.textContent = "Cargando las ventas del periodo...";
+
+    try {
+      await loadSalesReport(period);
+      pendingExportFormat = null;
+      closeModal(modal);
+      if (format === "pdf") {
+        document.getElementById("reportExportMessage").textContent =
+          "En el diálogo de impresión, elegí «Guardar como PDF».";
+        window.print();
+      } else {
+        exportReportFile(format);
+      }
+    } catch (error) {
+      console.error("No se pudo cargar el reporte del periodo.", error);
+      periodMessage.textContent =
+        `No se pudo generar el reporte: ${error.message || "error inesperado"}. Revisá que hayas ejecutado SUPABASE_REPORTES_SQL.txt en Supabase.`;
+    } finally {
+      document.querySelectorAll("[data-report-period]").forEach(option => {
+        option.disabled = false;
+      });
+    }
+  });
 });
 
 async function loadWeeklyReport() {
@@ -508,9 +518,30 @@ async function loadWeeklyReport() {
   const { data, error } = await db.rpc("get_weekly_report");
   if (error) throw error;
 
-  renderWeeklyReport(data);
+  renderSalesReport(data, "week");
   const updatedAt = new Date().toLocaleTimeString("es-NI", { hour: "2-digit", minute: "2-digit" });
   message.textContent = `Reporte actualizado a las ${updatedAt}. Los datos corresponden a esta semana.`;
+}
+
+async function loadSalesReport(period) {
+  const message = document.getElementById("reportMessage");
+  message.textContent = `Cargando ventas ${periodDescriptor(period)}...`;
+  const { data, error } = await db.rpc("get_sales_report", { p_period: period });
+  if (error) throw error;
+
+  renderSalesReport(data, period);
+  currentReportPeriod = period;
+  const updatedAt = new Date().toLocaleTimeString("es-NI", { hour: "2-digit", minute: "2-digit" });
+  message.textContent =
+    `Reporte de ventas ${periodDescriptor(period)} actualizado a las ${updatedAt}.`;
+}
+
+function periodDescriptor(period) {
+  return {
+    day: "del día",
+    week: "de esta semana",
+    month: "de este mes"
+  }[period] || "del periodo";
 }
 
 function showReportError(error) {
@@ -519,23 +550,33 @@ function showReportError(error) {
     `No se pudieron cargar los reportes: ${error.message || "error inesperado"}. Revisá que hayas ejecutado SUPABASE_REPORTES_SQL.txt en Supabase.`;
 }
 
-function renderWeeklyReport(report) {
+function renderSalesReport(report, period = "week") {
   if (!report || typeof report !== "object") {
     throw new Error("Supabase devolvió un reporte vacío o inválido.");
   }
+  latestSalesReport = report;
+  currentReportPeriod = period;
 
-  const periodStart = new Date(report.week_start);
-  const periodEnd = new Date(new Date(report.week_end).getTime() - 1);
+  const periodStart = new Date(report.period_start || report.week_start);
+  const periodEnd = new Date(new Date(report.period_end || report.week_end).getTime() - 1);
+  const periodDateText = period === "day"
+    ? periodStart.toLocaleDateString("es-NI", { day: "numeric", month: "long", year: "numeric" })
+    : period === "month"
+      ? periodStart.toLocaleDateString("es-NI", { month: "long", year: "numeric" })
+      : `del ${periodStart.toLocaleDateString("es-NI")} al ${periodEnd.toLocaleDateString("es-NI")}`;
+  const periodTitle = {
+    day: "Reporte diario",
+    week: "Reporte semanal",
+    month: "Reporte mensual"
+  }[period] || "Reporte";
   document.getElementById("reportPeriod").textContent =
-    `Del ${periodStart.toLocaleDateString("es-NI")} al ${periodEnd.toLocaleDateString("es-NI")}`;
+    `${periodTitle} · ${periodDateText}`;
 
   const stats = [
     { label: "Valor de pedidos", value: money(report.sales_total), detail: `${report.sales_count} pedidos de clientes` },
     { label: "Pedidos de clientes", value: Number(report.sales_count || 0).toLocaleString("es-NI"), detail: `${Number(report.items_sold || 0).toLocaleString("es-NI")} unidades solicitadas` },
-    { label: "Gasto en proveedores", value: money(report.supplier_purchases_total), detail: `${report.supplier_purchases_count} compras registradas` },
-    { label: "Compras a proveedores", value: Number(report.supplier_purchases_count || 0).toLocaleString("es-NI"), detail: "Registros de esta semana" },
-    { label: "Usuarios con sesión", value: Number(report.logged_in_users || 0).toLocaleString("es-NI"), detail: "Usuarios únicos esta semana" },
-    { label: "Inicios de sesión", value: Number(report.login_count || 0).toLocaleString("es-NI"), detail: "Accesos registrados esta semana" }
+    { label: "Usuarios con sesión", value: Number(report.logged_in_users || 0).toLocaleString("es-NI"), detail: `Usuarios únicos ${periodDescriptor(period)}` },
+    { label: "Inicios de sesión", value: Number(report.login_count || 0).toLocaleString("es-NI"), detail: `Accesos ${periodDescriptor(period)}` }
   ];
   document.getElementById("reportStats").innerHTML = stats.map(stat =>
     `<article class="report-stat"><span class="report-stat-label">${escapeHTML(stat.label)}</span><strong class="report-stat-value">${escapeHTML(stat.value)}</strong><small class="report-stat-detail">${escapeHTML(stat.detail)}</small></article>`
@@ -545,31 +586,25 @@ function renderWeeklyReport(report) {
   const sales = report.recent_sales || [];
   document.getElementById("weeklySalesRows").innerHTML = sales.map(order =>
     `<tr><td>#${escapeHTML(order.id)}</td><td>${escapeHTML(order.customer_name || "Cliente")}</td><td>${escapeHTML(order.status || "Registrado")}</td><td>${money(order.total)}</td></tr>`
-  ).join("") || '<tr><td class="empty-report-row" colspan="4">No hay pedidos de clientes esta semana.</td></tr>';
+  ).join("") || '<tr><td class="empty-report-row" colspan="4">No hay pedidos de clientes en este periodo.</td></tr>';
 
-  const purchases = report.recent_supplier_purchases || [];
-  document.getElementById("weeklyPurchasesRows").innerHTML = purchases.map(purchase => {
-    const items = (purchase.items || []).map(item =>
-      `${Number(item.quantity)} × ${escapeHTML(item.name)}`
-    ).join(", ") || "—";
-    return `<tr><td>${escapeHTML(purchase.supplier_name)}${purchase.invoice_number ? `<small class="report-invoice">Factura ${escapeHTML(purchase.invoice_number)}</small>` : ""}</td><td>${items}</td><td>${formatReportDate(purchase.purchased_at)}</td><td>${money(purchase.total)}</td></tr>`;
-  }).join("") || '<tr><td class="empty-report-row" colspan="4">No hay compras a proveedores esta semana.</td></tr>';
+  document.querySelectorAll(".report-export").forEach(button => {
+    button.disabled = false;
+  });
 }
 
 function renderDailyReport(days) {
-  const maxAmount = Math.max(1, ...days.flatMap(day => [
-    Number(day.sales_total || 0),
-    Number(day.supplier_purchases_total || 0)
-  ]));
+  const maxSales = Math.max(1, ...days.map(day => Number(day.sales_total || 0)));
+  const maxLogins = Math.max(1, ...days.map(day => Number(day.login_count || 0)));
 
   document.getElementById("dailyReport").innerHTML = days.map(day => {
     const sales = Number(day.sales_total || 0);
-    const purchases = Number(day.supplier_purchases_total || 0);
-    const salesWidth = sales ? Math.max(2, sales / maxAmount * 100) : 0;
-    const purchasesWidth = purchases ? Math.max(2, purchases / maxAmount * 100) : 0;
+    const loginCount = Number(day.login_count || 0);
+    const salesWidth = sales ? Math.max(2, sales / maxSales * 100) : 0;
+    const loginsWidth = loginCount ? Math.max(2, loginCount / maxLogins * 100) : 0;
     const date = formatReportDate(day.report_date, { weekday: "long", day: "numeric", month: "short" });
-    return `<div class="daily-report-row"><strong class="daily-report-date">${escapeHTML(date)}</strong><div class="daily-report-metrics"><div class="daily-metric"><span>Pedidos · ${Number(day.orders_count || 0)}</span><div class="report-bar"><span style="width:${salesWidth}%"></span></div><strong>${money(sales)}</strong></div><div class="daily-metric purchase-metric"><span>Compras · ${Number(day.supplier_purchases_count || 0)}</span><div class="report-bar"><span style="width:${purchasesWidth}%"></span></div><strong>${money(purchases)}</strong></div></div></div>`;
-  }).join("") || '<p class="muted">No hay actividad registrada esta semana.</p>';
+    return `<div class="daily-report-row"><strong class="daily-report-date">${escapeHTML(date)}</strong><div class="daily-report-metrics"><div class="daily-metric"><span>Pedidos · ${Number(day.orders_count || 0)}</span><div class="report-bar"><span style="width:${salesWidth}%"></span></div><strong>${money(sales)}</strong></div><div class="daily-metric login-metric"><span>Accesos · ${loginCount}</span><div class="report-bar"><span style="width:${loginsWidth}%"></span></div><strong>${Number(day.logged_in_users || 0)} usuarios</strong></div></div></div>`;
+  }).join("") || '<p class="muted">No hay actividad registrada en este periodo.</p>';
 }
 
 function formatReportDate(value, options = { day: "numeric", month: "short" }) {
@@ -577,4 +612,355 @@ function formatReportDate(value, options = { day: "numeric", month: "short" }) {
     ? new Date(`${value}T12:00:00`)
     : new Date(value);
   return Number.isNaN(date.getTime()) ? "—" : date.toLocaleDateString("es-NI", options);
+}
+
+function exportReportFile(format) {
+  try {
+    const report = getReportExportModel();
+    const content = format === "excel"
+      ? createExcelReport(report)
+      : createWordReport(report);
+    const mimeType = format === "excel"
+      ? "application/vnd.ms-excel;charset=utf-8"
+      : "application/msword;charset=utf-8";
+    const extension = format === "excel" ? "xls" : "doc";
+    downloadReport(content, mimeType, extension);
+    document.getElementById("reportExportMessage").textContent =
+      `Reporte ${format === "excel" ? "Excel" : "Word"} descargado.`;
+  } catch (error) {
+    showExportError(error);
+  }
+}
+
+function getReportExportModel() {
+  if (!latestSalesReport) {
+    throw new Error("Primero cargá los reportes.");
+  }
+
+  const report = latestSalesReport;
+  const itemsSold = safeReportNumber(report.items_sold);
+  const periodTitle = {
+    day: "diario",
+    week: "semanal",
+    month: "mensual"
+  }[currentReportPeriod] || "de ventas";
+  return {
+    periodTitle,
+    periodKey: currentReportPeriod,
+    period: document.getElementById("reportPeriod").textContent,
+    stats: [
+      {
+        label: "Valor de pedidos",
+        value: safeReportNumber(report.sales_total),
+        display: money(report.sales_total),
+        detail: `${safeReportNumber(report.sales_count)} pedidos de clientes`
+      },
+      {
+        label: "Pedidos de clientes",
+        value: safeReportNumber(report.sales_count),
+        display: safeReportNumber(report.sales_count).toLocaleString("es-NI"),
+        detail: `${itemsSold.toLocaleString("es-NI")} unidades solicitadas`
+      },
+      {
+        label: "Usuarios con sesión",
+        value: safeReportNumber(report.logged_in_users),
+        display: safeReportNumber(report.logged_in_users).toLocaleString("es-NI"),
+        detail: `Usuarios únicos ${periodDescriptor(currentReportPeriod)}`
+      },
+      {
+        label: "Inicios de sesión",
+        value: safeReportNumber(report.login_count),
+        display: safeReportNumber(report.login_count).toLocaleString("es-NI"),
+        detail: `Accesos ${periodDescriptor(currentReportPeriod)}`
+      }
+    ],
+    days: (Array.isArray(report.daily) ? report.daily : []).map(day => ({
+      date: formatReportDate(day.report_date, { day: "2-digit", month: "short", year: "numeric" }),
+      orders: safeReportNumber(day.orders_count),
+      sales: safeReportNumber(day.sales_total),
+      items: safeReportNumber(day.items_sold),
+      logins: safeReportNumber(day.login_count),
+      users: safeReportNumber(day.logged_in_users)
+    })),
+    orders: (Array.isArray(report.recent_sales) ? report.recent_sales : []).map(order => ({
+      id: `#${String(order.id ?? "")}`,
+      customer: order.customer_name || "Cliente",
+      status: order.status || "Registrado",
+      total: safeReportNumber(order.total),
+      date: formatReportDate(order.created_at, { day: "2-digit", month: "short", year: "numeric" })
+    }))
+  };
+}
+
+function createExcelReport(report) {
+  const summaryRows = report.stats.map(stat => [stat.label, stat.value, stat.detail]);
+  const dailyRows = report.days.map(day =>
+    [day.date, day.orders, day.sales, day.items, day.logins, day.users]
+  );
+  const orderRows = report.orders.map(order =>
+    [order.id, order.customer, order.status, order.total, order.date]
+  );
+  const sections = [
+    `<h1>Reporte ${escapeHTML(report.periodTitle)} TechNova</h1><p>${escapeHTML(report.period)}</p>`,
+    `<h2>Resumen</h2>${createExportTable(["Indicador", "Valor", "Detalle"], summaryRows)}`,
+    `<h2>Actividad diaria</h2>${createExportTable(["Fecha", "Pedidos", "Total pedidos (C$)", "Unidades", "Accesos", "Usuarios únicos"], dailyRows)}`,
+    `<h2>Pedidos de clientes</h2>${createExportTable(["Pedido", "Cliente", "Estado", "Total (C$)", "Fecha"], orderRows)}`
+  ].join("");
+
+  return `\ufeff<html xmlns:o="urn:schemas-microsoft-com:office:office" xmlns:x="urn:schemas-microsoft-com:office:excel"><head><meta charset="UTF-8"><style>body{font-family:Arial,sans-serif;color:#142332}h1{color:#087e79}h2{margin-top:24px;color:#102638}table{border-collapse:collapse;margin:8px 0 20px;width:100%}th,td{border:1px solid #cbd6d5;padding:7px;text-align:left}th{background:#eaf3f1;color:#102638}td.number{mso-number-format:"0.00"}</style></head><body>${sections}</body></html>`;
+}
+
+function createWordReport(report) {
+  const summaryRows = report.stats.map(stat =>
+    `<tr><th>${escapeHTML(stat.label)}</th><td>${escapeHTML(stat.display)}</td><td>${escapeHTML(stat.detail)}</td></tr>`
+  ).join("");
+  const dailyRows = report.days.map(day =>
+    `<tr><td>${escapeHTML(day.date)}</td><td>${day.orders}</td><td>${escapeHTML(money(day.sales))}</td><td>${day.items}</td><td>${day.logins}</td><td>${day.users}</td></tr>`
+  ).join("") || '<tr><td colspan="6">Sin actividad en este periodo.</td></tr>';
+  const orderRows = report.orders.map(order =>
+    `<tr><td>${escapeHTML(order.id)}</td><td>${escapeHTML(order.customer)}</td><td>${escapeHTML(order.status)}</td><td>${escapeHTML(money(order.total))}</td><td>${escapeHTML(order.date)}</td></tr>`
+  ).join("") || '<tr><td colspan="5">No hay pedidos de clientes en este periodo.</td></tr>';
+
+  return `<!doctype html><html><head><meta charset="UTF-8"><style>body{font-family:Arial,sans-serif;color:#172534;font-size:10pt}h1{color:#087e79;font-size:22pt}h2{margin-top:22pt;color:#102638;font-size:15pt}p{color:#53636b}table{border-collapse:collapse;margin:8pt 0 18pt;width:100%}th,td{border:1px solid #cbd6d5;padding:6pt;text-align:left}th{background:#eaf3f1}</style></head><body><h1>Reporte ${escapeHTML(report.periodTitle)} TechNova</h1><p>${escapeHTML(report.period)}</p><h2>Resumen</h2><table><thead><tr><th>Indicador</th><th>Valor</th><th>Detalle</th></tr></thead><tbody>${summaryRows}</tbody></table><h2>Actividad diaria</h2><table><thead><tr><th>Fecha</th><th>Pedidos</th><th>Total</th><th>Unidades</th><th>Accesos</th><th>Usuarios únicos</th></tr></thead><tbody>${dailyRows}</tbody></table><h2>Pedidos de clientes</h2><table><thead><tr><th>Pedido</th><th>Cliente</th><th>Estado</th><th>Total</th><th>Fecha</th></tr></thead><tbody>${orderRows}</tbody></table></body></html>`;
+}
+
+function createExportTable(headers, rows) {
+  const headerCells = headers.map(header => `<th>${escapeHTML(header)}</th>`).join("");
+  const bodyRows = rows.map(row =>
+    `<tr>${row.map(value => {
+      if (typeof value === "number") {
+        return `<td class="number">${safeReportNumber(value)}</td>`;
+      }
+      const text = String(value ?? "");
+      const safeText = /^[\u0000-\u0020]*[=+\-@]/.test(text) ? `'${text}` : text;
+      return `<td>${escapeHTML(safeText)}</td>`;
+    }).join("")}</tr>`
+  ).join("") || `<tr><td colspan="${headers.length}">Sin datos.</td></tr>`;
+  return `<table><thead><tr>${headerCells}</tr></thead><tbody>${bodyRows}</tbody></table>`;
+}
+
+function safeReportNumber(value) {
+  const number = Number(value);
+  return Number.isFinite(number) ? number : 0;
+}
+
+function downloadReport(content, mimeType, extension) {
+  const date = new Date().toISOString().slice(0, 10);
+  const blob = new Blob([content], { type: mimeType });
+  const url = URL.createObjectURL(blob);
+  const link = document.createElement("a");
+  link.href = url;
+  link.download = `technova-reporte-${currentReportPeriod}-${date}.${extension}`;
+  document.body.appendChild(link);
+  link.click();
+  link.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 1000);
+}
+
+function showExportError(error) {
+  console.error("No se pudo exportar el reporte.", error);
+  document.getElementById("reportExportMessage").textContent =
+    `No se pudo exportar el reporte: ${error.message || "error inesperado"}.`;
+}
+
+document.getElementById("refreshReservations").addEventListener("click", () => {
+  refreshReservations().catch(showReservationError);
+});
+
+document.getElementById("enableStaffNotifications").addEventListener("click", enableStaffPush);
+document.getElementById("startReservationScanner").addEventListener("click", startReservationScanner);
+document.getElementById("stopReservationScanner").addEventListener("click", () => {
+  stopReservationScanner().catch(showReservationError);
+});
+
+document.getElementById("manualReservationForm").addEventListener("submit", async event => {
+  event.preventDefault();
+  await redeemReservationCode(document.getElementById("manualReservationCode").value);
+});
+
+async function refreshReservations() {
+  const message = document.getElementById("reservationStaffMessage");
+  message.textContent = "Actualizando reservas...";
+  const { data: reservations, error } = await db.rpc("get_staff_reservations");
+  if (error) throw error;
+
+  const list = document.getElementById("staffReservations");
+  const count = document.getElementById("pendingReservationCount");
+  const pending = Array.isArray(reservations) ? reservations : [];
+  count.textContent = String(pending.length);
+  if (!pending.length) {
+    list.innerHTML = '<p class="muted">No hay reservas pendientes.</p>';
+  } else {
+    const { data: items, error: itemsError } = await db.from("reservation_items")
+      .select("reservation_id,product_name,quantity")
+      .in("reservation_id", pending.map(reservation => reservation.id));
+    if (itemsError) throw itemsError;
+    const itemsByReservation = new Map();
+    (items || []).forEach(item => {
+      const reservationItems = itemsByReservation.get(item.reservation_id) || [];
+      reservationItems.push(item);
+      itemsByReservation.set(item.reservation_id, reservationItems);
+    });
+    list.replaceChildren();
+    pending.forEach(reservation => {
+      const card = document.createElement("article");
+      card.className = "reservation-row";
+      const details = document.createElement("div");
+      const title = document.createElement("strong");
+      title.textContent = reservation.customer_name || "Cliente";
+      const meta = document.createElement("small");
+      meta.textContent = `Reserva #${reservation.id} · creada ${new Date(reservation.created_at).toLocaleString("es-NI")} · vence ${new Date(reservation.expires_at).toLocaleString("es-NI")}`;
+      const productList = document.createElement("p");
+      productList.textContent = (itemsByReservation.get(reservation.id) || [])
+        .map(item => `${item.quantity} × ${item.product_name}`).join(" | ");
+      details.append(title, meta, productList);
+      card.append(details);
+      list.append(card);
+    });
+  }
+
+  const nowKnownIds = new Set(pending.map(reservation => String(reservation.id)));
+  const hasNewReservation = knownPendingReservationIds &&
+    [...nowKnownIds].some(id => !knownPendingReservationIds.has(id));
+  knownPendingReservationIds = nowKnownIds;
+  if (hasNewReservation) {
+    message.textContent = "Llegó una nueva reserva. Revisá los detalles antes de atenderla.";
+  } else {
+    message.textContent = `${pending.length} reserva${pending.length === 1 ? "" : "s"} pendiente${pending.length === 1 ? "" : "s"} · actualizado ${new Date().toLocaleTimeString("es-NI", { hour: "2-digit", minute: "2-digit" })}.`;
+  }
+}
+
+function showReservationError(error) {
+  console.error("No se pudieron cargar o procesar las reservas.", error);
+  document.getElementById("reservationStaffMessage").textContent =
+    `No se pudieron actualizar las reservas: ${error.message || "error inesperado"}. Revisá que hayas ejecutado SUPABASE_RESERVAS_QR_SQL.txt.`;
+}
+
+async function updatePushButtonState() {
+  const button = document.getElementById("enableStaffNotifications");
+  if (!("serviceWorker" in navigator) || !("PushManager" in window) || !("Notification" in window)) {
+    button.disabled = true;
+    document.getElementById("reservationStaffMessage").textContent =
+      "Este navegador no permite notificaciones push. Las reservas siguen disponibles en el panel mientras esté abierto.";
+    return;
+  }
+  const registration = await navigator.serviceWorker.getRegistration();
+  if (registration && await registration.pushManager.getSubscription()) {
+    button.textContent = "Actualizar suscripción de notificaciones";
+  }
+}
+
+async function enableStaffPush() {
+  const button = document.getElementById("enableStaffNotifications");
+  const message = document.getElementById("reservationStaffMessage");
+  button.disabled = true;
+  message.textContent = "Activando notificaciones...";
+  try {
+    const localHosts = ["localhost", "127.0.0.1", "::1"];
+    if (location.protocol !== "https:" && !localHosts.includes(location.hostname)) {
+      throw new Error("Las notificaciones push requieren HTTPS o localhost.");
+    }
+    const permission = await Notification.requestPermission();
+    if (permission !== "granted") throw new Error("El navegador no concedió permiso para mostrar notificaciones.");
+
+    const { data: vapid, error: keyError } = await db.functions.invoke(
+      "send-reservation-notification",
+      { body: { action: "get-vapid-key" } }
+    );
+    if (keyError) throw keyError;
+    if (!vapid?.publicKey) throw new Error("La función de notificaciones no tiene configurada la clave pública VAPID.");
+
+    const registration = await navigator.serviceWorker.register("service-worker.js");
+    const subscription = await registration.pushManager.subscribe({
+      userVisibleOnly: true,
+      applicationServerKey: decodeVapidKey(vapid.publicKey)
+    });
+    const { error } = await db.from("staff_push_subscriptions").upsert({
+      user_id: currentUser.id,
+      endpoint: subscription.endpoint,
+      subscription: subscription.toJSON(),
+      updated_at: new Date().toISOString()
+    }, { onConflict: "user_id,endpoint" });
+    if (error) throw error;
+    message.textContent = "Notificaciones activadas. Este dispositivo avisará cuando llegue una reserva.";
+    button.textContent = "Actualizar suscripción de notificaciones";
+  } catch (error) {
+    console.error("No se pudo activar la suscripción push.", error);
+    message.textContent = `No se pudieron activar las notificaciones: ${error.message || "error inesperado"}.`;
+  } finally {
+    button.disabled = false;
+  }
+}
+
+function decodeVapidKey(value) {
+  const padding = "=".repeat((4 - value.length % 4) % 4);
+  const encoded = (value + padding).replace(/-/g, "+").replace(/_/g, "/");
+  const raw = atob(encoded);
+  return Uint8Array.from(raw, character => character.charCodeAt(0));
+}
+
+async function startReservationScanner() {
+  const startButton = document.getElementById("startReservationScanner");
+  const stopButton = document.getElementById("stopReservationScanner");
+  const result = document.getElementById("reservationScanResult");
+  if (typeof Html5Qrcode !== "function") {
+    result.textContent = "No se pudo cargar el lector QR. Revisá la conexión e intentá de nuevo.";
+    return;
+  }
+  startButton.disabled = true;
+  result.textContent = "Solicitando acceso a la cámara...";
+  try {
+    reservationScanner = new Html5Qrcode("reservationScanner");
+    await reservationScanner.start(
+      { facingMode: "environment" },
+      { fps: 10, qrbox: { width: 230, height: 230 } },
+      decodedText => {
+        if (reservationScanBusy) return;
+        reservationScanBusy = true;
+        stopReservationScanner()
+          .catch(error => console.error("No se pudo cerrar el escáner.", error))
+          .finally(() => redeemReservationCode(decodedText).finally(() => { reservationScanBusy = false; }));
+      },
+      () => {}
+    );
+    stopButton.hidden = false;
+    result.textContent = "Enfocá el QR de la reserva dentro del marco.";
+  } catch (error) {
+    reservationScanner = null;
+    result.textContent = `No se pudo abrir la cámara: ${error.message || "revisá los permisos del navegador"}.`;
+  } finally {
+    startButton.disabled = false;
+  }
+}
+
+async function stopReservationScanner() {
+  if (!reservationScanner) return;
+  const scanner = reservationScanner;
+  reservationScanner = null;
+  if (scanner.isScanning) await scanner.stop();
+  await scanner.clear();
+  document.getElementById("stopReservationScanner").hidden = true;
+}
+
+async function redeemReservationCode(rawCode) {
+  const result = document.getElementById("reservationScanResult");
+  const code = String(rawCode || "").trim().replace(/^TNRES:/i, "");
+  if (!/^[0-9a-f]{8}-[0-9a-f]{4}-[1-8][0-9a-f]{3}-[89ab][0-9a-f]{3}-[0-9a-f]{12}$/i.test(code)) {
+    result.textContent = "El código QR no tiene un formato de reserva válido.";
+    return;
+  }
+  result.textContent = "Verificando y canjeando la reserva...";
+  try {
+    const { data: reservation, error } = await db.rpc("redeem_reservation", { p_reservation_code: code });
+    if (error) throw error;
+    const products = (reservation.items || []).map(item =>
+      `<li>${escapeHTML(item.quantity)} × ${escapeHTML(item.name)} · ${money(item.subtotal)}</li>`
+    ).join("");
+    result.innerHTML = `<strong>Reserva canjeada para ${escapeHTML(reservation.customer_name || "Cliente")}.</strong><ul>${products}</ul>`;
+    document.getElementById("manualReservationCode").value = "";
+    await refreshReservations();
+  } catch (error) {
+    console.error("No se pudo canjear la reserva.", error);
+    result.textContent = error.message || "No se pudo validar la reserva.";
+  }
 }

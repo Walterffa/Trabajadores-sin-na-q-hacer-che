@@ -1,0 +1,4 @@
+project_id = "technova"
+
+[functions.create-admin-user]
+verify_jwt = true
